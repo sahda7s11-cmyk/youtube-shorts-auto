@@ -1,11 +1,11 @@
-name: Daily YouTube Short
+
+name: Takween - YouTube Shorts
 
 on:
   schedule:
-    - cron: "0 14 * * *"
-    - cron: "0 16 * * *"
-    - cron: "0 18 * * *"
-    - cron: "0 20 * * *"
+    - cron: "0 10 * * 0"
+    - cron: "0 10 * * 2"
+    - cron: "0 10 * * 4"
   workflow_dispatch:
 
 permissions:
@@ -78,8 +78,6 @@ jobs:
             echo "WARNING: used_content.json not found."
           fi
 
-          # حفظ نسخة الذاكرة الناتجة من هذا التشغيل خارج Git
-          # حتى لا تضيع عند مزامنة آخر نسخة من GitHub.
           mkdir -p "$RUNNER_TEMP/generated-memory"
 
           if [ -f "used_pexels.json" ]; then
@@ -90,17 +88,12 @@ jobs:
             cp used_content.json "$RUNNER_TEMP/generated-memory/used_content.json"
           fi
 
-          # نحاول المزامنة والدفع حتى 5 مرات.
-          # كل مرة نأخذ أحدث نسخة من GitHub ثم ندمج ذاكرة هذا التشغيل معها.
           for attempt in 1 2 3 4 5; do
             echo "========================================"
             echo "Memory sync attempt: $attempt / 5"
             echo "========================================"
 
             git fetch origin main
-
-            # نضع المستودع على أحدث نسخة موجودة فعليًا في GitHub.
-            # لا نستخدم git clean حتى لا نحذف short.mp4 أو ملفات الإنتاج.
             git reset --hard origin/main
 
             python - <<'PY'
@@ -136,10 +129,7 @@ jobs:
                       print(f"WARNING: Could not read {path}; treating it as empty.")
                       return []
 
-                  if isinstance(data, list):
-                      return data
-
-                  if isinstance(data, dict):
+                  if isinstance(data, (list, dict)):
                       return data
 
                   return []
@@ -147,7 +137,6 @@ jobs:
               remote_data = load_json(remote_file)
               generated_data = load_json(generated_file)
 
-              # دمج القوائم بدون حذف أي سجل.
               if isinstance(remote_data, list) and isinstance(generated_data, list):
                   merged = []
                   seen = set()
@@ -169,7 +158,6 @@ jobs:
 
                   output = merged
 
-              # دعم الملفات التي تكون على شكل قاموس.
               elif isinstance(remote_data, dict) and isinstance(generated_data, dict):
                   output = dict(remote_data)
 
@@ -197,13 +185,8 @@ jobs:
                                   unique.append(item)
 
                           output[key] = unique
-                      else:
-                          # لا نستبدل قيمة موجودة في GitHub بلا حاجة.
-                          pass
 
               else:
-                  # في حالة اختلاف النوع، نحافظ على نسخة GitHub
-                  # ولا نمسحها ببيانات التشغيل.
                   output = remote_data if remote_data else generated_data
 
               with open(remote_file, "w", encoding="utf-8") as f:
