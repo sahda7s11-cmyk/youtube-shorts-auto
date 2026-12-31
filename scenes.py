@@ -1,7 +1,6 @@
-"""رسوم توضيحية متحركة لكل جملة في episodes.json.
+"""محرك رسم ثلاثي الأبعاد بألوان فاتحة. كل جملة في episodes.json لها وصف مشهد في المفتاح view.
 
-كل دالة مشهد تستقبل (c, t, p): لوحة الرسم، والزمن بالثواني، ونسبة التقدم 0..1.
-اللوحة 1080×1100 وترسم بضعف الدقة ثم تصغر لتنعيم الحواف.
+view = قائمة عناصر: [اسم المجسم أو المؤثر, {خصائص}]
 """
 import math
 from pathlib import Path
@@ -11,20 +10,23 @@ from PIL import Image, ImageDraw, ImageFont
 W, H, S = 1080, 1100, 2
 FONT_PATH = str(Path(__file__).parent / "NotoSansArabic.ttf")
 
-BG = (14, 22, 38)
-GRID = (24, 36, 58)
-WHITE = (240, 244, 250)
-GREY = (125, 140, 165)
-DARK = (58, 72, 100)
-BLUE = (70, 150, 255)
-WATER = (32, 92, 160)
-YELLOW = (255, 208, 60)
-RED = (255, 98, 90)
-GREEN = (80, 214, 150)
-ORANGE = (255, 150, 60)
-STONE = (188, 164, 128)
+BG = (214, 240, 255)
+BG_BOTTOM = (255, 243, 214)
+NAVY = (22, 38, 84)
+WHITE = (255, 255, 255)
+GREY = (150, 164, 186)
+YELLOW = (255, 196, 0)
+RED = (240, 64, 72)
+GREEN = (24, 178, 108)
+BLUE = (36, 132, 255)
+ORANGE = (255, 132, 32)
 
-_fonts = {}
+COLORS = {"white": (250, 252, 255), "grey": GREY, "navy": NAVY, "yellow": YELLOW, "red": RED,
+          "green": GREEN, "blue": BLUE, "orange": ORANGE, "sky": (130, 205, 255),
+          "brown": (190, 130, 80), "cream": (250, 224, 170), "purple": (150, 100, 230),
+          "pink": (255, 130, 170), "black": (50, 56, 72), "ice": (180, 232, 255)}
+
+_fonts, _gradient = {}, {}
 
 
 def font(size, weight="Bold"):
@@ -36,53 +38,14 @@ def font(size, weight="Bold"):
     return _fonts[key]
 
 
-class Canvas:
-    def __init__(self):
-        self.img = Image.new("RGB", (W * S, H * S), BG)
-        self.d = ImageDraw.Draw(self.img)
-        for x in range(0, W + 1, 90):
-            self.line([(x, 0), (x, H)], GRID, 2)
-        for y in range(0, H + 1, 90):
-            self.line([(0, y), (W, y)], GRID, 2)
-
-    def _p(self, pts):
-        return [(x * S, y * S) for x, y in pts]
-
-    def line(self, pts, color=WHITE, width=6):
-        self.d.line(self._p(pts), fill=color, width=int(width * S), joint="curve")
-
-    def poly(self, pts, fill=None, outline=None, width=4):
-        if fill:
-            self.d.polygon(self._p(pts), fill=fill)
-        if outline:
-            self.line(list(pts) + [pts[0]], outline, width)
-
-    def rect(self, x0, y0, x1, y1, fill=None, outline=None, width=4, r=0):
-        self.d.rounded_rectangle(
-            [x0 * S, y0 * S, x1 * S, y1 * S], radius=r * S, fill=fill,
-            outline=outline, width=int(width * S) if outline else 0)
-
-    def circle(self, x, y, r, fill=None, outline=None, width=4):
-        self.d.ellipse(
-            [(x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S], fill=fill,
-            outline=outline, width=int(width * S) if outline else 0)
-
-    def arrow(self, x0, y0, x1, y1, color=YELLOW, width=14, head=34):
-        a = math.atan2(y1 - y0, x1 - x0)
-        if math.hypot(x1 - x0, y1 - y0) < 2:
-            return
-        bx, by = x1 - head * math.cos(a), y1 - head * math.sin(a)
-        self.line([(x0, y0), (bx, by)], color, width)
-        n = head * 0.7
-        self.poly([(x1, y1), (bx - n * math.sin(a), by + n * math.cos(a)),
-                   (bx + n * math.sin(a), by - n * math.cos(a))], fill=color)
-
-    def label(self, x, y, text, color=WHITE, size=46):
-        self.d.text((x * S, y * S), text, font=font(size * S), fill=color,
-                    anchor="mm", direction="rtl", language="ar")
-
-    def finish(self):
-        return self.img.reduce(S)
+def background(width, height):
+    if (width, height) not in _gradient:
+        column = Image.new("RGB", (1, height))
+        for y in range(height):
+            u = y / (height - 1)
+            column.putpixel((0, y), tuple(int(a + (b - a) * u) for a, b in zip(BG, BG_BOTTOM)))
+        _gradient[(width, height)] = column.resize((width, height))
+    return _gradient[(width, height)].copy()
 
 
 def ease(v):
@@ -90,540 +53,361 @@ def ease(v):
     return v * v * (3 - 2 * v)
 
 
-def wave(t, speed=1.0):
-    return math.sin(t * speed * 2 * math.pi)
-
-
-def flow(c, x0, y0, x1, y1, t, color=YELLOW, n=4, r=11, speed=0.6):
-    for i in range(n):
-        u = (t * speed + i / n) % 1
-        c.circle(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u, r, fill=color)
-
-
-# ---------------- المصعد ----------------
-def _lift(c, t, car_y, hi=None):
-    cw_y = 1000 - car_y
-    for x in (190, 600, 625, 815):
-        c.line([(x, 150), (x, 1060)], DARK, 8)
-    c.circle(600, 110, 120, outline=GREY, width=18)
-    for k in range(6):
-        a = k * math.pi / 3 + car_y / 120
-        c.line([(600, 110), (600 + 105 * math.cos(a), 110 + 105 * math.sin(a))], GREY, 8)
-    rope = YELLOW if hi == "rope" else WHITE
-    c.line([(480, 110), (480, car_y)], rope, 7)
-    c.line([(720, 110), (720, cw_y)], rope, 7)
-    c.rect(260, car_y, 560, car_y + 300, fill=BLUE, r=16)
-    c.rect(300, car_y + 50, 405, car_y + 260, fill=BG, r=6)
-    c.rect(415, car_y + 50, 520, car_y + 260, fill=BG, r=6)
-    c.rect(635, cw_y, 805, cw_y + 250, fill=ORANGE if hi == "cw" else GREY, r=10)
-    for i in range(1, 5):
-        c.line([(635, cw_y + i * 50), (805, cw_y + i * 50)], BG, 5)
-    return cw_y
-
-
-def lift_hook(c, t, p):
-    y = 640 - 320 * ease(p) + 8 * wave(t, 1.3)
-    _lift(c, t, y)
-    c.arrow(130, y + 270, 130, y + 20, GREEN)
-
-
-def lift_parts(c, t, p):
-    y = 480 + 90 * wave(t, 0.25)
-    hi = "cw" if p < 0.55 else "rope"
-    cw = _lift(c, t, y, hi)
-    c.label(720, cw + 300, "الثقل الموازن", ORANGE)
-    c.label(320, 240, "حبال فولاذية", YELLOW if hi == "rope" else WHITE)
-    c.label(890, 110, "بكرة", WHITE)
-
-
-def lift_mass(c, t, p):
-    base = 900
-    c.line([(80, base), (1000, base)], WHITE, 8)
-    car = 360 * ease(p * 2.2)
-    c.rect(620, base - car, 860, base, fill=BLUE, r=8)
-    c.label(740, base + 60, "المقصورة")
-    c.rect(220, base - car, 460, base, fill=GREY, r=8)
-    extra = 170 * ease((p - 0.45) * 3)
-    if extra > 4:
-        c.rect(220, base - car - extra, 460, base - car, fill=ORANGE, r=8)
-        c.label(340, base - car - extra - 55, "من ٤٠ إلى ٥٠٪ من الحمولة", ORANGE, 40)
-    c.label(340, base + 60, "الثقل الموازن")
-    flow(c, 500, base - car, 580, base - car, t, WHITE, 3, 8, 1.2)
-
-
-def lift_opposite(c, t, p):
-    y = 690 - 430 * ease((p * 1.6) % 1 if p < 0.62 else 1) + 12 * wave(t, 0.9)
-    cw = _lift(c, t, y)
-    c.arrow(130, y + 260, 130, y + 20, GREEN)
-    c.arrow(900, cw + 20, 900, cw + 260, ORANGE)
-    c.label(130, y - 40, "صعود", GREEN)
-    c.label(900, cw - 40, "نزول", ORANGE)
-
-
-def lift_motor(c, t, p):
-    c.circle(540, 430, 190, fill=DARK, outline=GREY, width=16)
-    for k in range(8):
-        a = k * math.pi / 4 + t * 1.8
-        c.line([(540, 430), (540 + 160 * math.cos(a), 430 + 160 * math.sin(a))], GREY, 14)
-    c.circle(540, 430, 55, fill=YELLOW)
-    c.label(540, 150, "المحرك")
-    c.line([(350, 430), (350, 720)], WHITE, 8)
-    c.line([(730, 430), (730, 720)], WHITE, 8)
-    c.rect(250, 720, 450, 900, fill=BLUE, r=12)
-    c.rect(630, 720, 830, 860, fill=GREY, r=12)
-    c.label(350, 960, "المقصورة")
-    c.label(730, 960, "الثقل")
-    g = 30 + 90 * ease(p * 2) + 10 * wave(t, 1.5)
-    c.arrow(130, 720, 130, 720 + g, RED, 20)
-    c.label(160, 640, "الفرق", RED)
-
-
-# ---------------- السفينة ----------------
-def _sea(c, t, level=600):
-    pts = [(x, level + 14 * math.sin(x / 90 + t * 3)) for x in range(0, W + 30, 30)]
-    c.poly(pts + [(W, H), (0, H)], fill=WATER)
-    c.line(pts, BLUE, 8)
-
-
-def _hull(c, x, y, k=1.0, air=False):
-    pts = [(x - 340 * k, y), (x + 340 * k, y), (x + 240 * k, y + 190 * k), (x - 240 * k, y + 190 * k)]
-    c.poly(pts, fill=DARK if air else GREY, outline=WHITE, width=8)
-
-
-def ship_hook(c, t, p):
-    _sea(c, t)
-    _hull(c, 700, 520 + 14 * wave(t, 0.6), 0.75)
-    c.rect(680, 390, 790, 520 + 14 * wave(t, 0.6), fill=ORANGE)
-    y = 300 + 600 * ease(p * 1.5)
-    c.rect(130, y, 290, y + 140, fill=GREY, outline=WHITE, r=6)
-    c.label(210, y - 50, "حديد")
-    for i in range(5):
-        c.circle(150 + i * 32, y - 100 - (t * 120 + i * 37) % 120, 9, outline=WHITE, width=3)
-
-
-def ship_force(c, t, p):
-    _sea(c, t, 420)
-    y = 430 + 150 * ease(p * 1.7)
-    c.rect(400, y, 680, y + 250, fill=ORANGE, r=14)
-    c.label(540, y + 125, "جسم", BG, 56)
-    g = 190 * ease(p * 2) + 14 * wave(t, 1.4)
-    for x in (450, 540, 630):
-        c.arrow(x, y + 260 + g, x, y + 265, GREEN, 18)
-    c.label(240, y + 340, "دفع الماء", GREEN)
-    for sx, d in ((380, -1), (700, 1)):
-        c.arrow(sx, 470, sx + d * (60 + 150 * ease(p)), 370 - 20 * wave(t), BLUE, 14)
-    c.label(870, 290, "الماء المزاح", BLUE)
-
-
-def ship_block(c, t, p):
-    _sea(c, t, 300)
-    y = 330 + 420 * ease(p * 1.2)
-    c.rect(430, y, 650, y + 200, fill=GREY, outline=WHITE, r=6)
-    c.arrow(470, y + 100, 470, y + 100 + 220, RED, 22)
-    c.arrow(610, y + 100, 610, y + 100 - 120 - 8 * wave(t, 2), GREEN, 22)
-    c.label(310, y + 260, "الوزن", RED)
-    c.label(770, y + 30, "الدفع", GREEN)
-    flow(c, 200, 1050, 200, 350, t, BLUE, 6, 8, 0.4)
-
-
-def ship_hull(c, t, p):
-    _sea(c, t, 520)
-    y = 260 + 260 * ease(p * 1.4) + 8 * wave(t, 0.8)
-    _hull(c, 540, y, 1.25, air=True)
-    for i in range(12):
-        x = 320 + (i % 6) * 88 + 14 * math.sin(t * 2 + i)
-        c.circle(x, y + 60 + (i // 6) * 90 + 10 * math.cos(t * 3 + i), 16, outline=WHITE, width=4)
-    c.label(540, y - 60, "هواء", WHITE, 56)
-    for d in (-1, 1):
-        c.arrow(540 + d * 330, 640, 540 + d * (380 + 110 * ease(p)), 450, BLUE, 16)
-    c.label(540, 960, "ماء مزاح كثير", BLUE)
-
-
-def ship_balance(c, t, p):
-    _sea(c, t, 560)
-    y = 450 + 40 * wave(t, 0.7) * (1 - ease(p * 1.2))
-    _hull(c, 540, y, 1.0, air=True)
-    n = 150 + 110 * ease(p * 1.6)
-    c.arrow(430, y + 60, 430, y + 60 + 260, RED, 22)
-    c.arrow(650, y + 100 + n, 650, y + 100, GREEN, 22)
-    c.label(200, y + 290, "وزن السفينة", RED)
-    c.label(890, y + 290, "دفع الماء", GREEN)
-    if p > 0.6:
-        c.label(540, 180, "متساويان", YELLOW, 72)
-    flow(c, 120, 800, 960, 800, t, BLUE, 7, 7, 0.25)
-
-
-# ---------------- القوس ----------------
-CX, CY, R0, R1, N = 540, 760, 260, 400, 11
-
-
-def _block(i, shift=(0, 0)):
-    a0, a1 = math.pi + i * math.pi / N, math.pi + (i + 1) * math.pi / N
-    pts = [(CX + r * math.cos(a) + shift[0], CY + r * math.sin(a) + shift[1])
-           for r, a in ((R0, a0), (R1, a0), (R1, a1), (R0, a1))]
-    return pts
-
-
-def _arch(c, fill=STONE, piers=True):
-    for i in range(N):
-        c.poly(_block(i), fill=fill, outline=BG, width=6)
-    if piers:
-        for x in (CX - R1, CX + R0):
-            c.rect(x, CY, x + R1 - R0, 1040, fill=STONE, outline=BG, width=6)
-    c.line([(40, 1040), (1040, 1040)], WHITE, 8)
-
-
-def arch_hook(c, t, p):
-    _arch(c)
-    for i in range(3):
-        y = 680 + ((t * 0.7 + i / 3) % 1) * 250
-        c.arrow(470 + i * 70, y, 470 + i * 70, y + 80, GREY, 8, 24)
-    pulse = 70 + 14 * wave(t, 1.2)
-    c.label(540, 180, "؟", YELLOW, int(150 + pulse / 3))
-
-
-def arch_build(c, t, p):
-    c.line([(40, 1040), (1040, 1040)], WHITE, 8)
-    for x in (CX - R1, CX + R0):
-        c.rect(x, CY, x + R1 - R0, 1040, fill=STONE, outline=BG, width=6)
-    drop = 280 * ease((p - 0.72) / 0.25)
-    pts = [(CX + (R0 - 6) * math.cos(math.pi + k * math.pi / 30),
-            CY + (R0 - 6) * math.sin(math.pi + k * math.pi / 30) + drop) for k in range(31)]
-    c.poly(pts, fill=ORANGE)
-    c.label(540, 700 + drop * 0.7, "قالب مؤقت", BG, 44)
-    order = [0, 10, 1, 9, 2, 8, 3, 7, 4, 6, 5]
-    for n, i in enumerate(order):
-        u = ease((p - n * 0.055) / 0.09)
-        if u > 0:
-            c.poly(_block(i, (0, -260 * (1 - u))), fill=YELLOW if i == 5 else STONE, outline=BG, width=6)
-    flow(c, 80, 1070, 1000, 1070, t, GREY, 5, 7, 0.3)
-    if p > 0.6:
-        c.label(540, 200, "حجر القمة", YELLOW)
-
-
-def arch_forces(c, t, p):
-    _arch(c)
-    path = [(CX - 330, 1030), (CX - 330, CY)]
-    path += [(CX + 330 * math.cos(math.pi + k * math.pi / 40), CY + 330 * math.sin(math.pi + k * math.pi / 40))
-             for k in range(1, 40)]
-    path += [(CX + 330, CY), (CX + 330, 1030)]
-    c.line(path, RED, 8)
-    half = len(path) // 2
-    for side in (path[half::-1], path[half:]):
-        for j in range(4):
-            u = (t * 0.45 + j / 4) % 1
-            x, y = side[int(u * (len(side) - 1))]
-            c.circle(x, y, 20, fill=YELLOW)
-    top = 150 + 30 * wave(t, 1.0)
-    c.arrow(540, top, 540, 350, YELLOW, 22)
-    c.label(700, 190, "الحمل", YELLOW)
-
-
-def arch_stress(c, t, p):
-    if p < 0.62:
-        gap = 70 * ease(p * 2.5) + 10 * wave(t, 1.5)
-        c.label(540, 180, "الضغط: يتحمله جيدًا", GREEN, 56)
-        c.rect(390, 400, 690, 700, fill=STONE, r=8)
-        c.arrow(120 + gap, 550, 385, 550, GREEN, 26, 50)
-        c.arrow(960 - gap, 550, 695, 550, GREEN, 26, 50)
-    else:
-        q = ease((p - 0.62) * 4)
-        d = 90 * q
-        c.label(540, 180, "الشد: يشقه", RED, 56)
-        zig = [(540, 400), (570, 480), (520, 560), (565, 640), (540, 700)]
-        c.poly([(390 - d, 400)] + [(x - d, y) for x, y in zig] + [(390 - d, 700)], fill=STONE)
-        c.poly([(690 + d, 400)] + [(x + d, y) for x, y in zig] + [(690 + d, 700)], fill=STONE)
-        e = 12 * wave(t, 2)
-        c.arrow(300 - d, 550, 100 - e, 550, RED, 26, 50)
-        c.arrow(780 + d, 550, 980 + e, 550, RED, 26, 50)
-    flow(c, 200, 900, 880, 900, t, GREY, 6, 9, 0.4)
-
-
-def arch_thrust(c, t, p):
-    _arch(c)
-    g = 90 * ease(p * 2.5) + 12 * wave(t, 1.3)
-    c.arrow(230, 800, 140 - g * 0.5, 800, RED, 22)
-    c.arrow(850, 800, 940 + g * 0.5, 800, RED, 22)
-    u = ease((p - 0.4) * 3)
-    if u > 0:
-        for d in (-1, 1):
-            x = 540 + d * (400 + 130 * (1 - u))
-            c.poly([(x, 760), (x + d * 120, 1040), (x, 1040)], fill=GREEN)
-        c.label(540, 940, "دعامتان", GREEN, 56)
-    c.label(540, 200, "دفع إلى الخارج", RED)
-
-
-# ---------------- العارضة ----------------
-def _section(c, cx, cy, k=1.0, fl=YELLOW, web=GREY):
-    c.rect(cx - 200 * k, cy - 280 * k, cx + 200 * k, cy - 200 * k, fill=fl, r=6)
-    c.rect(cx - 200 * k, cy + 200 * k, cx + 200 * k, cy + 280 * k, fill=fl, r=6)
-    c.rect(cx - 34 * k, cy - 200 * k, cx + 34 * k, cy + 200 * k, fill=web)
-
-
-def beam_hook(c, t, p):
-    k = 0.75 + 0.3 * ease(p)
-    _section(c, 540, 550, k, GREY, GREY)
-    for d in (-1, 1):
-        off = 150 + 260 * ease(p * 1.4)
-        x = 540 + d * off
-        c.rect(x - 70, 550 - 190 * k, x + 70, 550 + 190 * k, outline=RED, width=7, r=8)
-        c.arrow(x, 550, x + d * (80 + 20 * wave(t, 1.5)), 550, RED)
-    c.label(540, 1000, "مقطع العارضة")
-
-
-def _bent(c, sag, top=GREY, mid=None, bottom=GREY):
-    xs = [120 + i * 35 for i in range(25)]
-    f = lambda x: sag * math.sin(math.pi * (x - 120) / 840)
-    up = [(x, 440 + f(x)) for x in xs]
-    low = [(x, 640 + f(x)) for x in xs]
-    c.poly(up + low[::-1], fill=DARK)
-    c.line(up, top, 26)
-    c.line(low, bottom, 26)
-    if mid:
-        c.line([(x, 540 + f(x)) for x in xs], mid, 12)
-    for x in (130, 950):
-        c.poly([(x, 660), (x - 70, 790), (x + 70, 790)], fill=WHITE)
-    return f
-
-
-def beam_bend(c, t, p):
-    sag = 110 * ease(p * 1.8) + 8 * wave(t, 1.1)
-    _bent(c, sag, RED, None, BLUE)
-    c.arrow(540, 190, 540, 420 + sag, YELLOW, 24)
-    c.label(700, 230, "وزن", YELLOW)
-    g = 30 * wave(t, 0.8)
-    c.arrow(250 + g, 350, 450, 390, RED)
-    c.arrow(830 - g, 350, 630, 390, RED)
-    c.label(220, 290, "انضغاط", RED)
-    c.arrow(450, 870, 230 - g, 850, BLUE)
-    c.arrow(630, 870, 850 + g, 850, BLUE)
-    c.label(540, 950, "تمدد", BLUE)
-
-
-def beam_neutral(c, t, p):
-    sag = 70 + 45 * wave(t, 0.45)
-    f = _bent(c, sag, RED, GREEN, BLUE)
-    for j in range(5):
-        x = 140 + ((t * 0.3 + j / 5) % 1) * 800
-        c.circle(x, 540 + f(x), 18, fill=WHITE)
-    c.arrow(540, 270, 540, 525 + sag, GREEN, 8)
-    c.label(540, 220, "المحور المتعادل", GREEN, 56)
-
-
-def beam_flanges(c, t, p):
-    _section(c, 380, 550)
-    c.line([(90, 550), (670, 550)], GREEN, 6)
-    g = ease(p * 1.8)
-    for i in range(-5, 6):
-        length = i * 46 * g * (1 + 0.08 * wave(t, 1.2))
-        y = 550 + i * 52
-        if i:
-            c.arrow(820, y, 820 - length * (1 if i else 0), y, RED if i < 0 else BLUE, 10, 24)
-    c.line([(820, 250), (820, 850)], WHITE, 5)
-    c.label(840, 180, "الإجهاد")
-    c.label(380, 190, "شفة علوية", YELLOW)
-    c.label(380, 920, "شفة سفلية", YELLOW)
-
-
-def beam_web(c, t, p):
-    s = 90 * ease(p * 2) * (0.75 + 0.25 * wave(t, 0.8))
-    for i, col in enumerate((RED, ORANGE, YELLOW)):
-        dx = (i - 1) * s
-        c.rect(230 + dx, 300 + i * 90, 850 + dx, 380 + i * 90, fill=col, r=8)
-    c.arrow(330, 230, 720 + s, 230, RED)
-    c.arrow(750, 610, 360 - s, 610, YELLOW)
-    c.label(540, 130, "القص", WHITE, 62)
-    _section(c, 540, 850, 0.6, GREY, GREEN)
-
-
-def beam_compare(c, t, p):
-    for cx, name, solid in ((790, "مصمتة", True), (290, "على شكل العارضة", False)):
-        if solid:
-            c.rect(cx - 150, 260, cx + 150, 596, fill=GREY, r=8)
-        else:
-            _section(c, cx, 428, 0.6)
-        c.label(cx, 690, name)
-        h = (260 if solid else 140) * ease(p * 1.8)
-        c.rect(cx - 90, 1000 - h, cx + 90, 1000, fill=RED if solid else GREEN, r=8)
-        flow(c, cx - 70, 1030, cx + 70, 1030, t, WHITE, 3, 7, 0.8)
-    c.label(540, 880, "المادة", WHITE)
-    c.label(540, 140, "عالية المقاومة بمادة أقل", YELLOW, 50)
-
-
-# ---------------- الترمس ----------------
-def _flask(c, t, cap=True, liquid=ORANGE, level=480):
-    c.rect(300, 250, 780, 1010, fill=DARK, outline=WHITE, width=8, r=90)
-    c.rect(360, 310, 720, 950, fill=BG, outline=GREY, width=8, r=60)
-    c.rect(385, level, 695, 925, fill=liquid, r=40)
-    pts = [(x, level + 9 * math.sin(x / 40 + t * 4)) for x in range(395, 686, 15)]
-    c.line(pts, YELLOW, 8)
-    if cap:
-        c.rect(380, 180, 700, 300, fill=BLUE, r=22)
-
-
-def _steam(c, t, x, y, color=WHITE):
-    for i in range(3):
-        u = (t * 0.5 + i / 3) % 1
-        pts = [(x + i * 70 - 70 + 22 * math.sin(k / 2 + t * 4), y - u * 90 - k * 13) for k in range(9)]
-        c.line(pts, color, 7)
-
-
-def flask_hook(c, t, p):
-    _flask(c, t, cap=False)
-    _steam(c, t, 540, 260)
-    c.arrow(160, 800, 160, 800 - 420 * ease(p * 1.5), ORANGE, 30, 60)
-    c.label(160, 870, "ساخن", ORANGE, 56)
-
-
-def flask_parts(c, t, p):
-    _flask(c, t)
-    u = ease(p * 2)
-    c.arrow(1030, 420, 1030 - 310 * u, 420, GREY)
-    c.label(930, 350, "وعاء داخلي", GREY, 40)
-    c.arrow(60, 640, 60 + 270 * u, 640, YELLOW)
-    c.label(150, 570, "فراغ", YELLOW, 56)
+def shade(color, k):
+    if k <= 1:
+        return tuple(int(c * k) for c in color)
+    return tuple(int(c + (255 - c) * (k - 1)) for c in color)
+
+
+# ---------------------------------------------------------------
+# مجسمات: قائمة (نوع، نقاط، لون). الوحدة = 100 تقريبًا، y إلى الأعلى.
+# ---------------------------------------------------------------
+def box(x, y, z, w, h, d, color):
+    c = COLORS[color]
+    p = [(x + sx * w / 2, y + sy * h / 2, z + sz * d / 2) for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]
+    faces = [(1, 5, 7, 3), (0, 2, 6, 4), (4, 6, 7, 5), (0, 1, 3, 2), (2, 3, 7, 6), (0, 4, 5, 1)]
+    return [("face", [p[i] for i in f], c) for f in faces]
+
+
+def cyl(x, y, z, r, h, color, top=None, n=18):
+    """أسطوانة أو مخروط ناقص (top = نصف قطر القمة)."""
+    c = COLORS[color]
+    top = r if top is None else top
+    a = [2 * math.pi * i / n for i in range(n)]
+    lo = [(x + r * math.cos(t), y - h / 2, z + r * math.sin(t)) for t in a]
+    hi = [(x + top * math.cos(t), y + h / 2, z + top * math.sin(t)) for t in a]
+    out = [("face", [lo[i], hi[i], hi[(i + 1) % n], lo[(i + 1) % n]], c) for i in range(n)]
+    return out + [("face", hi[::-1], c), ("face", lo, c)]
+
+
+def ball(x, y, z, r, color):
+    return [("ball", [(x, y, z), r], COLORS[color] if isinstance(color, str) else color)]
+
+
+def m_box(c):
+    return box(0, 0, 0, 160, 160, 160, c or "orange")
+
+
+def m_ball(c):
+    return ball(0, 0, 0, 80, c or "blue")
+
+
+def m_cup(c):
+    return cyl(0, 0, 0, 75, 200, c or "sky", 100) + cyl(0, 104, 0, 88, 8, "white")
+
+
+def m_glass(c):
+    return cyl(0, -20, 0, 68, 150, c or "orange", 84) + cyl(0, 80, 0, 85, 50, "ice", 92)
+
+
+def m_pot(c):
+    return (cyl(0, -10, 0, 130, 150, c or "grey") + cyl(0, 80, 0, 138, 26, "black") +
+            cyl(0, 112, 0, 22, 40, "red") + box(-165, 10, 0, 80, 24, 30, "black") + box(165, 10, 0, 80, 24, 30, "black"))
+
+
+def m_fridge(c):
+    return (box(0, 0, 0, 200, 360, 150, c or "white") + box(0, 68, 76, 192, 5, 4, "grey") +
+            box(62, 125, 82, 12, 70, 12, "navy") + box(62, -30, 82, 12, 100, 12, "navy"))
+
+
+def m_car(c):
+    out = box(0, 0, 0, 340, 75, 150, c or "red") + box(-20, 68, 0, 180, 68, 140, "sky") + box(-20, 108, 0, 190, 14, 146, c or "red")
+    for x in (-105, 105):
+        for z in (-70, 70):
+            out += ball(x, -45, z, 42, "black") + ball(x, -45, z + (24 if z > 0 else -24), 18, "grey")
+    return out
+
+
+def m_house(c):
+    roof = COLORS["red"]
+    a, b, d, e, p, q = (-145, 60, 105), (145, 60, 105), (145, 60, -105), (-145, 60, -105), (-145, 170, 0), (145, 170, 0)
+    return (box(0, -30, 0, 260, 180, 190, c or "cream") + box(0, -70, 97, 60, 100, 4, "brown") +
+            box(-80, 0, 97, 55, 55, 4, "sky") + box(80, 0, 97, 55, 55, 4, "sky") +
+            [("face", [a, b, q, p], roof), ("face", [e, p, q, d], roof),
+             ("face", [a, p, e], roof), ("face", [b, d, q], roof)])
+
+
+def m_phone(c):
+    return box(0, 0, 0, 160, 300, 30, c or "black") + box(0, 0, 17, 140, 265, 4, "sky")
+
+
+def m_microwave(c):
+    return (box(0, 0, 0, 360, 220, 180, c or "grey") + box(-45, 0, 92, 230, 170, 5, "black") +
+            box(130, 0, 92, 55, 180, 5, "white") + ball(130, -55, 98, 16, "red"))
+
+
+def m_person(c):
+    return (ball(0, 120, 0, 55, "cream") + cyl(0, 0, 0, 68, 150, c or "blue", 45) +
+            box(-30, -130, 0, 34, 110, 40, "navy") + box(30, -130, 0, 34, 110, 40, "navy"))
+
+
+def m_head(c):
+    return (ball(0, 0, 0, 120, c or "cream") + ball(-42, 25, 108, 16, "navy") + ball(42, 25, 108, 16, "navy") +
+            ball(0, -12, 122, 20, "brown") + box(0, -55, 108, 60, 12, 8, "red"))
+
+
+def m_sun(c):
+    out = ball(0, 0, 0, 80, c or "yellow")
     for i in range(8):
-        v = (t * 0.35 + i / 8) % 1
-        c.circle(330 - 280 * v, 700 + 25 * math.sin(i * 2 + t * 3), 10, outline=WHITE, width=3)
+        a = i * math.pi / 4
+        out += ball(125 * math.cos(a), 125 * math.sin(a), 0, 16, "orange")
+    return out
 
 
-def flask_conduction(c, t, p):
-    c.label(540, 140, "التوصيل", WHITE, 60)
-    for row in range(5):
-        for col in range(4):
-            amp = 14 * max(0, 1 - col * 0.15)
-            x = 110 + col * 80 + amp * math.sin(t * 14 + row + col * 2)
-            c.circle(x, 340 + row * 110, 30, fill=ORANGE)
-            c.circle(760 + col * 80 + 2 * math.sin(t * 5 + row), 340 + row * 110, 30, fill=GREY)
-    c.rect(430, 270, 710, 850, outline=YELLOW, width=7, r=20)
-    c.label(570, 920, "فراغ", YELLOW, 56)
-    u = (t * 0.8) % 1
-    x = 380 + 45 * math.sin(math.pi * u)
-    c.arrow(360, 560, x + 30, 560, RED, 18)
-    c.circle(570, 560, 60 + 5 * wave(t, 2), outline=RED, width=10)
-    c.line([(535, 525), (605, 595)], RED, 12)
-    c.line([(605, 525), (535, 595)], RED, 12)
+def m_cloud(c):
+    c = c or "white"
+    return ball(-80, 0, 0, 60, c) + ball(0, 28, 10, 85, c) + ball(85, 0, 0, 62, c) + ball(0, -18, 40, 58, c)
 
 
-def flask_radiation(c, t, p):
-    c.rect(150, 280, 210, 900, fill=WHITE)
-    c.rect(870, 280, 930, 900, fill=WHITE)
-    c.rect(330, 420, 750, 900, fill=ORANGE, r=40)
-    c.label(540, 660, "شراب ساخن", BG, 56)
-    for k, y in enumerate((470, 610, 750)):
-        u = (t * 0.7 + k / 3) % 1
-        for d, wall in ((-1, 220), (1, 860)):
-            start = 540 + d * 210
-            x = start + (wall - start) * (u * 2 if u < 0.5 else 2 - u * 2)
-            col = RED if u < 0.5 else YELLOW
-            c.line([(x - 45 + i * 9, y + 16 * math.sin(i * 1.4)) for i in range(11)], col, 8)
-    c.label(540, 180, "سطح لامع يعكس الإشعاع", YELLOW, 52)
+def m_fan(c):
+    return cyl(0, -150, 0, 90, 24, "navy") + box(0, -75, 0, 22, 150, 22, "grey") + ball(0, 30, 0, 32, c or "blue")
 
 
-def flask_cap(c, t, p):
-    y = -170 + 170 * ease(p * 2)
-    _flask(c, t, cap=False, level=560)
-    c.rect(380, 180 + y, 700, 300 + y, fill=BLUE, r=22)
-    for i in range(7):
-        u = (t * 0.6 + i / 7) % 1
-        x = 430 + i * 37
-        top = 320 + 200 * abs(1 - 2 * u)
-        c.circle(x, top, 13, fill=WHITE)
-    c.label(910, 240, "غطاء محكم", BLUE, 48)
-
-
-def flask_leak(c, t, p):
-    _flask(c, t)
-    for i, (x0, y0, x1, y1) in enumerate(((540, 180, 540, 30), (300, 400, 130, 360), (780, 700, 960, 740))):
-        flow(c, x0, y0, x1, y1, t + i * 0.3, RED, 3, 11, 0.35)
-    h = 560 - 190 * ease(p)
-    c.rect(930, 260, 990, 850, outline=WHITE, width=6, r=30)
-    c.rect(942, 838 - h, 978, 838, fill=RED, r=16)
-    c.label(930, 930, "تبريد بطيء", WHITE, 42)
-
-
-# ---------------- البكرة ----------------
-def _pulley(c, t, y, tension=False, hand_y=None):
-    c.rect(150, 80, 930, 130, fill=GREY)
-    hy = hand_y if hand_y is not None else 1720 - 2 * y
-    c.line([(390, 130), (390, y)], WHITE, 10)
-    pts = [(510 - 120 * math.cos(math.pi * k / 20), y + 120 * math.sin(math.pi * k / 20)) for k in range(21)]
-    c.line(pts, WHITE, 10)
-    c.line([(630, y), (630, 260), (790, 260), (790, hy)], WHITE, 10)
-    c.line([(710, 130), (710, 180)], GREY, 14)
-    c.circle(710, 260, 80, outline=GREY, width=18)
-    c.circle(510, y, 112, outline=BLUE, width=22)
-    a = y / 45
+def m_blades(c):
+    out = ball(0, 0, 0, 30, "navy")
     for k in range(3):
-        b = a + k * math.pi / 3
-        dx, dy = 100 * math.cos(b), 100 * math.sin(b)
-        c.line([(510 - dx, y - dy), (510 + dx, y + dy)], BLUE, 9)
-    c.line([(510, y), (510, y + 180)], GREY, 16)
-    c.rect(400, y + 180, 620, y + 350, fill=ORANGE, r=14)
-    c.label(510, y + 265, "الحمل", BG, 50)
-    c.circle(790, hy, 34, fill=YELLOW)
-    if tension:
-        for x in (390, 630):
-            c.arrow(x, y - 30, x, y - 200 - 10 * wave(t, 1.5), GREEN, 18)
-    return hy
+        a = k * 2 * math.pi / 3
+        u, v = (math.cos(a), math.sin(a)), (-math.sin(a), math.cos(a))
+        pts = [(u[0] * r + v[0] * s, u[1] * r + v[1] * s, 35) for r, s in ((25, -18), (125, -55), (150, 10), (110, 45), (25, 18))]
+        out.append(("face", pts, COLORS[c or "sky"]))
+    return out
 
 
-def pulley_hook(c, t, p):
-    y = 640 - 230 * ease(p) + 6 * wave(t, 1.5)
-    hy = _pulley(c, t, y)
-    c.arrow(880, hy - 40, 880, hy + 150, YELLOW, 22)
-    c.label(930, hy + 220, "نصف القوة", YELLOW, 44)
+def m_bottle(c):
+    return (cyl(0, -35, 0, 70, 200, c or "brown") + cyl(0, -35, 0, 73, 70, "red") +
+            cyl(0, 92, 0, 70, 55, c or "brown", 28) + cyl(0, 143, 0, 28, 45, c or "brown") + cyl(0, 176, 0, 32, 22, "white"))
 
 
-def pulley_moving(c, t, p):
-    y = 560 + 150 * wave(t, 0.3)
-    _pulley(c, t, y)
-    c.circle(510, y, 150 + 9 * wave(t, 1.4), outline=YELLOW, width=8)
-    c.arrow(200, y + 120, 200, y - 140, GREEN)
-    c.arrow(200, y - 100, 200, y + 160, GREEN)
-    c.label(200, y + 240, "تتحرك", GREEN)
+def m_tire(c):
+    out = []
+    for i in range(20):
+        a = i * math.pi / 10
+        out += ball(120 * math.cos(a), 120 * math.sin(a), 0, 40, c or "black")
+    return out + ball(0, 0, 10, 55, "grey")
 
 
-def pulley_split(c, t, p):
-    y = 600 + 20 * wave(t, 0.7)
-    _pulley(c, t, y, tension=p > 0.2)
-    if p > 0.35:
-        c.label(260, y - 180, "نصف", GREEN, 60)
-        c.label(520, y - 180, "نصف", GREEN, 60)
-    flow(c, 390, 130, 390, y, t, YELLOW, 4, 8, 0.5)
+def m_shirt(c):
+    c = c or "blue"
+    return box(0, -20, 0, 160, 210, 34, c) + box(-112, 50, 0, 70, 70, 30, c) + box(112, 50, 0, 70, 70, 30, c) + ball(0, 85, 18, 30, "cream")
 
 
-def pulley_distance(c, t, p):
-    u = ease(p * 1.25)
-    y = 640 - 200 * u
-    hy = 420 + 400 * u
-    _pulley(c, t, y, hand_y=hy)
-    c.arrow(180, 820, 180, 820 - 200 * u, GREEN, 18)
-    c.arrow(890, 420, 890, 420 + 400 * u, YELLOW, 18)
-    c.label(180, 880, "متر واحد", GREEN)
-    c.label(930, 890, "متران", YELLOW)
-    flow(c, 790, 280, 790, hy, t, RED, 5, 9, 0.6)
+def m_bread(c):
+    return box(0, -30, 0, 260, 110, 150, c or "brown") + ball(-75, 30, 0, 70, "cream") + ball(0, 40, 0, 78, "cream") + ball(75, 30, 0, 70, "cream")
 
 
-def pulley_work(c, t, p):
-    u = ease(p * 1.6)
-    for x, y0, w, h, name, col in ((140, 300, 320, 200, "دون بكرة متحركة", RED),
-                                   (600, 300, 160, 400, "مع البكرة المتحركة", GREEN)):
-        c.rect(x, y0, x + w, y0 + h * u + 6, fill=col, r=8)
-        c.label(x + w / 2, 220, name, col, 38)
-    c.label(300, 800, "قوة كبيرة، مسافة قصيرة", WHITE, 34)
-    c.label(750, 800, "نصف القوة، ضعف المسافة", WHITE, 34)
-    c.label(540, 920, "الشغل نفسه", YELLOW, 64)
-    flow(c, 100, 1020, 980, 1020, t, ORANGE, 8, 10, 0.3)
-    c.label(540, 1060, "والاحتكاك يضيف قليلًا", ORANGE, 30)
+def m_onion(c):
+    return ball(0, 0, 0, 105, c or "purple") + cyl(0, 120, 0, 28, 45, "cream", 8)
 
 
-SCENES = {name: fn for name, fn in globals().items()
-          if callable(fn) and name.split("_")[0] in ("lift", "ship", "arch", "beam", "flask", "pulley")
-          and not name.startswith("_")}
+def m_knife(c):
+    return box(-90, 0, 0, 100, 40, 26, "brown") + box(55, 8, 0, 190, 55, 8, c or "grey")
 
 
-def render_scene(name, t, p):
-    canvas = Canvas()
-    SCENES[name](canvas, t, p)
-    return canvas.finish()
+def m_table(c):
+    out = box(0, 0, 0, 420, 40, 220, c or "brown")
+    for x in (-180, 180):
+        for z in (-85, 85):
+            out += box(x, -110, z, 30, 180, 30, c or "brown")
+    return out
+
+
+def m_ac(c):
+    return box(0, 0, 0, 380, 120, 110, c or "white") + box(0, -38, 57, 330, 14, 4, "navy") + ball(155, 25, 60, 10, "green")
+
+
+def m_headphones(c):
+    out = []
+    for i in range(13):
+        a = math.pi * i / 12
+        out += ball(150 * math.cos(a), 150 * math.sin(a), 0, 24, "black")
+    return out + box(-150, -30, 0, 70, 130, 100, c or "red") + box(150, -30, 0, 70, 130, 100, c or "red")
+
+
+def m_wall(c):
+    return box(0, 0, 0, 40, 420, 260, c or "cream")
+
+
+def m_sofa(c):
+    c = c or "green"
+    return box(0, -40, 0, 300, 70, 140, c) + box(0, 35, -55, 300, 90, 40, c) + box(-165, 0, 0, 45, 110, 140, c) + box(165, 0, 0, 45, 110, 140, c)
+
+
+def m_drop(c):
+    return ball(0, 0, 0, 46, c or "blue") + cyl(0, 48, 0, 38, 46, c or "blue", 2)
+
+
+def m_ice(c):
+    return box(0, 0, 0, 120, 120, 120, c or "ice")
+
+
+def m_water(c):
+    return box(0, 0, 0, 620, 220, 200, c or "blue")
+
+
+def m_pinch(c):
+    return box(0, 0, 0, 60, 60, 60, c or "white")
+
+
+def m_line(c):
+    return box(0, 0, 0, 640, 8, 8, c or "navy")
+
+
+MODELS = {n[2:]: f for n, f in list(globals().items()) if n.startswith("m_")}
+EFFECTS = {"flow", "arrow", "label", "wave", "ring", "rainbow", "cross"}
+
+
+# ---------------------------------------------------------------
+# الكاميرا والرسم
+# ---------------------------------------------------------------
+class Camera:
+    def __init__(self, t, p):
+        self.yaw = 0.32 * math.sin(t * 1.3)
+        self.pitch = 0.24
+        self.zoom = 1.12 - 0.12 * ease(p * 7) + 0.07 * p
+
+    def __call__(self, pt):
+        x, y, z = pt
+        x, z = x * math.cos(self.yaw) + z * math.sin(self.yaw), -x * math.sin(self.yaw) + z * math.cos(self.yaw)
+        y, z = y * math.cos(self.pitch) - z * math.sin(self.pitch), y * math.sin(self.pitch) + z * math.cos(self.pitch)
+        k = 1800 / (1800 - z) * self.zoom
+        return (W / 2 + x * k, H / 2 - y * k), z, k
+
+
+def _place(prims, o, t, p):
+    s = o.get("s", 1.0)
+    x, y, z = o.get("at", (0, 0, 0))
+    if "to" in o:
+        u = ease(p * o.get("speed", 1.4))
+        x, y = x + (o["to"][0] - x) * u, y + (o["to"][1] - y) * u
+    y += o.get("bob", 0) * math.sin(t * 6)
+    x += o.get("shake", 0) * math.sin(t * 38)
+    if "grow" in o:
+        s *= o["grow"][0] + (o["grow"][1] - o["grow"][0]) * ease(p * 1.5)
+    spin, roll = o.get("spin", 0) * t, o.get("roll", 0) * t
+
+    def move(q):
+        a, b, c = q
+        if roll:
+            a, b = a * math.cos(roll) - b * math.sin(roll), a * math.sin(roll) + b * math.cos(roll)
+        if spin:
+            a, c = a * math.cos(spin) + c * math.sin(spin), -a * math.sin(spin) + c * math.cos(spin)
+        return (a * s + x, b * s + y, c * s + z)
+
+    for kind, data, color in prims:
+        if kind == "ball":
+            yield kind, [move(data[0]), data[1] * s], color
+        else:
+            yield kind, [move(q) for q in data], color
+
+
+def _scaled(pts):
+    return [(x * S, y * S) for x, y in pts]
+
+
+def _draw_solids(d, cam, prims):
+    ordered = []
+    for kind, data, color in prims:
+        if kind == "ball":
+            xy, z, k = cam(data[0])
+            ordered.append((z + data[1] * 0.5, kind, xy, data[1] * k, color))
+        else:
+            seen = [cam(q) for q in data]
+            a, b, c = data[0], data[1], data[2]
+            u, v = [b[i] - a[i] for i in range(3)], [c[i] - a[i] for i in range(3)]
+            n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+            size = math.sqrt(sum(i * i for i in n)) or 1
+            light = abs(n[0] * -0.35 + n[1] * 0.75 + n[2] * 0.56) / size
+            ordered.append((sum(q[1] for q in seen) / len(seen), kind, [q[0] for q in seen], None,
+                            shade(color, 0.66 + 0.45 * light)))
+    for _, kind, xy, r, color in sorted(ordered, key=lambda i: i[0]):
+        if kind == "face":
+            d.polygon(_scaled(xy), fill=color, outline=shade(color, 0.86))
+            continue
+        for i in range(6):
+            u = i / 5
+            rr = r * (1 - 0.8 * u)
+            cx, cy = xy[0] - r * 0.34 * u, xy[1] - r * 0.34 * u
+            d.ellipse([(cx - rr) * S, (cy - rr) * S, (cx + rr) * S, (cy + rr) * S], fill=shade(color, 0.72 + 0.66 * u))
+
+
+def _arrow(d, a, b, color, width):
+    ang = math.atan2(b[1] - a[1], b[0] - a[0])
+    if math.dist(a, b) < 4:
+        return
+    head = width * 2.6
+    base = (b[0] - head * math.cos(ang), b[1] - head * math.sin(ang))
+    d.line(_scaled([a, base]), fill=color, width=int(width * S))
+    n = head * 0.7
+    d.polygon(_scaled([b, (base[0] - n * math.sin(ang), base[1] + n * math.cos(ang)),
+                       (base[0] + n * math.sin(ang), base[1] - n * math.cos(ang))]), fill=color)
+
+
+def render_scene(beat, t, p, local=None):
+    cam = Camera(t, p)
+    # نفس تدرّج الإطار الكامل حتى لا يظهر حدّ بين الرسم والخلفية
+    img = background(W, 1920).crop((0, 300, W, 300 + H)).resize((W * S, H * S))
+    d = ImageDraw.Draw(img)
+    cx, cy = W / 2, H / 2
+    for i in range(14):  # جسيمات خلفية سريعة تعطي إحساسًا بالحركة
+        x = (i * 263 + t * (60 + i * 9)) % (W + 80) - 40
+        y = (i * 171 + 30 * math.sin(t * 2 + i)) % H
+        r = 6 + i % 4 * 4
+        d.ellipse([(x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S], fill=(255, 255, 255))
+    floor = [cam((x, -330, z))[0] for x, z in ((-430, -260), (430, -260), (430, 260), (-430, 260))]
+    d.polygon(_scaled(floor), fill=(190, 222, 245))
+    solids, flat = [], []
+    for name, o in beat["view"]:
+        if name in EFFECTS:
+            flat.append((name, o))
+        else:
+            solids.extend(_place(MODELS[name](o.get("c")), o, t, p))
+    for name, o in flat:  # قوس المطر خلف المجسمات
+        if name == "rainbow":
+            for i, col in enumerate((RED, ORANGE, YELLOW, GREEN, BLUE, (110, 90, 220))):
+                r = 430 - i * 30
+                d.arc([(cx - r) * S, (cy + 120 - r) * S, (cx + r) * S, (cy + 120 + r) * S], 180,
+                      180 + 180 * ease(p * 1.6), fill=col, width=30 * S)
+    _draw_solids(d, cam, solids)
+    for name, o in flat:
+        color = COLORS[o.get("c", "navy")]
+        if name == "flow":
+            a, b, n = o["a"], o["b"], o.get("n", 6)
+            balls = []
+            for i in range(n):
+                u = (t * o.get("speed", 0.9) + i / n) % 1
+                jitter = 22 * math.sin(i * 2.4 + t * 5)
+                q = (a[0] + (b[0] - a[0]) * u + jitter, a[1] + (b[1] - a[1]) * u, 110)
+                balls += ball(*q, o.get("r", 16), color)
+            _draw_solids(d, cam, balls)
+        elif name == "arrow":
+            a, b = cam((*o["a"], 130))[0], cam((*o["b"], 130))[0]
+            u = ease(p * 2.5)
+            end = (a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u)
+            pulse = 1 + 0.12 * math.sin(t * 9)
+            _arrow(d, a, end, WHITE, 30 * pulse)
+            _arrow(d, a, end, color, 20 * pulse)
+        elif name in ("wave", "ring"):
+            x, y = cam((*o["a"], 130))[0]
+            for i in range(3):
+                r = 25 + ((t * 1.3 + i / 3) % 1) * o.get("r", 150)
+                if name == "ring":
+                    d.ellipse([(x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S], outline=color, width=9 * S)
+                else:
+                    a0 = o.get("dir", 0)
+                    d.arc([(x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S], a0 - 50, a0 + 50, fill=color, width=13 * S)
+        elif name == "cross":
+            x, y = cam((*o["a"], 160))[0]
+            r = 55 * ease(p * 3) * (1 + 0.1 * math.sin(t * 8))
+            for sign in (1, -1):
+                d.line(_scaled([(x - r, y - r * sign), (x + r, y + r * sign)]), fill=RED, width=24 * S)
+    for name, o in flat:
+        if name == "label" and p >= o.get("after", 0):
+            x, y = cam((*o["a"], 150))[0]
+            f = font(o.get("size", 56) * S)
+            x = min(max(x, f.getlength(o["text"], direction="rtl") / S / 2 + 50),
+                    W - f.getlength(o["text"], direction="rtl") / S / 2 - 50)
+            kw = dict(font=f, anchor="mm", direction="rtl", language="ar")
+            l, tp, r, bt = d.textbbox((x * S, y * S), o["text"], **kw)
+            d.rounded_rectangle([l - 44, tp - 26, r + 44, bt + 26], radius=44, fill=COLORS[o.get("c", "navy")])
+            d.text((x * S, y * S), o["text"], fill=NAVY if o.get("c") in ("yellow", "white", "cream", "ice") else WHITE, **kw)
+    return img.reduce(S)

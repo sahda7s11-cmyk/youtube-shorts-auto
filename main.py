@@ -211,8 +211,9 @@ def check_script(episode, rules):
     if rules["scenes"]["forbid_repeat"] and len(set(names)) != len(names):
         problems.append("a scene is repeated")
     for beat in episode["beats"]:
-        if beat["scene"] not in scenes.SCENES:
-            problems.append(f"unknown scene: {beat['scene']}")
+        unknown = [n for n, _ in beat.get("view", []) if n not in scenes.MODELS and n not in scenes.EFFECTS]
+        if not beat.get("view") or unknown:
+            problems.append(f"unknown scene: {beat['scene']} {unknown}")
         missing = [k for k in beat.get("keywords", []) if k not in beat["text"]]
         if not beat.get("keywords") or missing:
             problems.append(f"scene {beat['scene']} is not tied to its sentence {missing}")
@@ -550,14 +551,51 @@ def draw_caption(frame, cue, t, rules):
         y = top + row * height + height / 2
         for word, width in zip(line, widths):
             x -= width
-            color = scenes.YELLOW if index == active else scenes.WHITE
-            kwargs = dict(font=font, anchor="lm", direction="rtl", language="ar", stroke_width=5)
-            draw.text((x, y), word, fill=color, stroke_fill=(0, 0, 0), **kwargs)
+            color = scenes.RED if index == active else scenes.NAVY
+            kwargs = dict(font=font, anchor="lm", direction="rtl", language="ar", stroke_width=7)
+            draw.text((x, y), word, fill=color, stroke_fill=scenes.WHITE, **kwargs)
             b = draw.textbbox((x, y), word, **kwargs)
             box = [min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3])]
             x -= space
             index += 1
     return box
+
+
+def draw_hook(frame, words, t, rules):
+    """The opening sentence as a large banner that pops in; the spoken word is highlighted."""
+    cfg = rules["subtitles"]
+    texts = [w["word"] for w in words]
+    active = max((i for i, w in enumerate(words) if w["start"] <= t), default=0)
+    size = 88
+    while True:
+        font = scenes.font(size)
+        lines = layout_lines(texts, font, 900)
+        space = font.getlength(" ")
+        widths = [[font.getlength(w, direction="rtl", language="ar") for w in line] for line in lines]
+        widest = max(sum(row) + space * (len(row) - 1) for row in widths)
+        if widest <= 900 or size <= 48:
+            break
+        size -= 4
+    height = int(size * 1.4)
+    half_w = widest / 2 + 36
+    half_h = height * len(lines) / 2 + 14
+    center = cfg["center_y"]
+    pop = 0.85 + 0.15 * scenes.ease(t / 0.2)
+    draw = ImageDraw.Draw(frame)
+    box = [frame.width / 2 - half_w * pop, center - half_h * pop,
+           frame.width / 2 + half_w * pop, center + half_h * pop]
+    draw.rounded_rectangle(box, radius=36, fill=scenes.RED)
+    index = 0
+    for row, (line, row_widths) in enumerate(zip(lines, widths)):
+        x = (frame.width + sum(row_widths) + space * (len(line) - 1)) / 2
+        y = center - height * len(lines) / 2 + row * height + height / 2
+        for word, width in zip(line, row_widths):
+            x -= width
+            draw.text((x, y), word, font=font, anchor="lm", direction="rtl", language="ar",
+                      fill="#FFE14D" if index == active else scenes.WHITE)
+            x -= space
+            index += 1
+    return [int(v) for v in box]
 
 
 # =========================================================
@@ -598,27 +636,30 @@ def render_video(episode, cues, rules, watermark=None):
     title_font = scenes.font(54)
     brand_font = scenes.font(34)
     title_lines = layout_lines(episode["title"].split(), title_font, 960)
+    hook_words = [w for c in cues if c["start"] < windows[0][1] - 0.01 for w in c["words"]]
     for number in range(int(total * fps)):
         t = number / fps
         k = next(i for i, (a, b) in enumerate(windows) if a <= t < b or i == len(windows) - 1)
         start, end = windows[k]
         local = t - start
-        art = scenes.render_scene(episode["beats"][k]["scene"], t, min(1.0, local / max(0.1, end - start)))
+        art = scenes.render_scene(episode["beats"][k], t, min(1.0, local / max(0.1, end - start)))
         if number % 6 == 0:
             small = np.asarray(art.convert("L").resize((270, 275)), dtype=np.int16)
             if previous is not None and previous[0] == k:
                 motion[k].append(float((np.abs(small - previous[1]) > 12).mean() * 100))
             previous = (k, small)
-        frame = Image.new("RGB", size, scenes.BG)
-        slide = int((1 - scenes.ease(local / 0.22)) * size[0]) if k else 0
+        frame = scenes.background(*size)
+        slide = int((1 - scenes.ease(local / 0.14)) * size[0]) if k else 0
         frame.paste(art, (-slide, ART_TOP))
         draw = ImageDraw.Draw(frame)
-        draw.text((size[0] / 2, 110), "تكوين | TAKWEEN", font=brand_font, fill=scenes.GREY, anchor="mm")
+        draw.text((size[0] / 2, 110), "تكوين | TAKWEEN", font=brand_font, fill=scenes.BLUE, anchor="mm")
         for i, line in enumerate(title_lines):
             draw.text((size[0] / 2, 205 + i * 80), " ".join(line), font=title_font,
-                      fill=scenes.WHITE, anchor="mm", direction="rtl", language="ar")
+                      fill=scenes.NAVY, anchor="mm", direction="rtl", language="ar")
         cue = next((c for c in cues if c["start"] <= t < c["end"]), None)
-        if cue:
+        if k == 0 and hook_words:
+            boxes.append(draw_hook(frame, hook_words, t, rules))
+        elif cue:
             boxes.append(draw_caption(frame, cue, t, rules))
         if watermark:
             draw.text((size[0] / 2, 1780), watermark, font=brand_font, fill=scenes.RED,
@@ -787,7 +828,7 @@ def build_video_title(topic):
 
 def build_video_description(topic, rules):
     sources = "\n".join(topic.get("sources", []))
-    hashtags = " ".join(rules["youtube"]["hashtags"])
+    hashtags = " ".join(dict.fromkeys(topic.get("hashtags", []) + rules["youtube"]["hashtags"]))
     return f"{topic.get('description', '')}\n\n{topic['text']}\n\nالمصادر:\n{sources}\n\n{hashtags}"[:5000]
 
 
@@ -812,7 +853,9 @@ def upload_to_youtube(topic, rules):
         print("Scheduled to go public at", status["publishAt"])
     body = {"snippet": {"title": build_video_title(topic),
                         "description": build_video_description(topic, rules),
-                        "categoryId": rules["youtube"]["category_id"], "defaultLanguage": "ar"},
+                        "categoryId": rules["youtube"]["category_id"],
+                        "tags": [h.lstrip("#").replace("_", " ") for h in
+                                 topic.get("hashtags", []) + rules["youtube"]["hashtags"]], "defaultLanguage": "ar"},
             "status": status}
     media = MediaFileUpload(str(OUTPUT_VIDEO), mimetype="video/mp4", resumable=True, chunksize=4 * 1024 * 1024)
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
@@ -854,12 +897,17 @@ def main(argv=None):
     if upload and published_today(used_content):
         print("A video was already uploaded today (Riyadh time). Nothing to do.")
         return
-    episode = select_new_topic(used_content, rules, args.episode)
-    print(f"Episode: {episode['id']} - {episode['title']}")
-
-    words = create_voice(episode["text"], rules, args.test_audio)
-    asr = {"status": "not_run_test_audio"} if args.test_audio else verify_narration(episode["text"], rules)
-    print("Narration check:", asr.get("status"), asr.get("score", ""), asr.get("detail", ""))
+    rejected = []
+    for attempt in range(3):
+        episode = select_new_topic(used_content + rejected, rules, args.episode)
+        print(f"Episode: {episode['id']} - {episode['title']}")
+        words = create_voice(episode["text"], rules, args.test_audio)
+        asr = {"status": "not_run_test_audio"} if args.test_audio else verify_narration(episode["text"], rules)
+        print("Narration check:", asr.get("status"), asr.get("score", ""), asr.get("detail", ""))
+        if asr.get("status") != "failed" or args.episode or attempt == 2:
+            break
+        print(f"::warning::Narration check failed for {episode['id']}; trying the next episode.")
+        rejected.append(dict(episode, episode_id=episode["id"]))
     cues = build_cues(words, episode["beats"], rules)
     create_subtitle_file(cues)
     stats = render_video(episode, cues, rules,

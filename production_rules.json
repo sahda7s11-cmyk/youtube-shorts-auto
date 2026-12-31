@@ -158,16 +158,14 @@
   "voice": {
     "provider": "edge",
     "voice": "ar-SA-HamedNeural",
-    "rate": "-3%",
+    "rate": "+8%",
     "pitch": "+0Hz",
     "allow_paid_voice": false,
     "require_asr_verification": true,
     "asr_model": "small",
     "asr_min_similarity": 0.85,
     "max_silence_seconds": 1.8,
-    "pronunciation": {
-      "المزاح": "المُزاح"
-    }
+    "pronunciation": {}
   },
   "music": {
     "enabled": false
@@ -184,13 +182,13 @@
     "width": 1080,
     "height": 1920,
     "fps": 30,
-    "min_seconds": 20,
+    "min_seconds": 10,
     "max_seconds": 59
   },
   "scenes": {
     "forbid_repeat": true,
     "min_motion": 0.02,
-    "max_seconds_per_scene": 11
+    "max_seconds_per_scene": 9
   },
   "youtube": {
     "category_id": "28",
@@ -203,8 +201,8 @@
     ],
     "hashtags": [
       "#Shorts",
-      "#هندسة",
-      "#فيزياء",
+      "#معلومة",
+      "#معلومات",
       "#علوم",
       "#تكوين"
     ]
