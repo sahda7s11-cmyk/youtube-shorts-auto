@@ -3,9 +3,10 @@
 view = قائمة عناصر: [اسم المجسم أو المؤثر, {خصائص}]
 """
 import math
+from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 W, H, S = 1080, 1100, 2
 FONT_PATH = str(Path(__file__).parent / "NotoSansArabic.ttf")
@@ -63,13 +64,42 @@ def shade(color, k):
 # مجسمات: قائمة (نوع، نقاط، لون). الوحدة = 100 تقريبًا، y إلى الأعلى.
 # ---------------------------------------------------------------
 def box(x, y, z, w, h, d, color):
+    """صندوق بحواف مشطوفة تلتقط الضوء فيبدو أقرب للأجسام الحقيقية."""
     c = COLORS[color]
-    p = [(x + sx * w / 2, y + sy * h / 2, z + sz * d / 2) for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]
-    faces = [(1, 5, 7, 3), (0, 2, 6, 4), (4, 6, 7, 5), (0, 1, 3, 2), (2, 3, 7, 6), (0, 4, 5, 1)]
-    return [("face", [p[i] for i in f], c) for f in faces]
+    half = (w / 2, h / 2, d / 2)
+    r = min(18, min(half) * 0.45)
+    centre = (x, y, z)
+
+    def corner(sign, axis):  # نقطة الزاوية التابعة للوجه العمودي على axis
+        return tuple(centre[i] + sign[i] * (half[i] - (0 if i == axis else r)) for i in range(3))
+
+    out = []
+    for axis in range(3):
+        j, k = [i for i in range(3) if i != axis]
+        for s0 in (-1, 1):
+            face = []
+            for sj, sk in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                sign = [0, 0, 0]
+                sign[axis], sign[j], sign[k] = s0, sj, sk
+                face.append(corner(sign, axis))
+            out.append(("face", face, c))
+    for along in range(3):  # الحواف
+        j, k = [i for i in range(3) if i != along]
+        for sj in (-1, 1):
+            for sk in (-1, 1):
+                sign = [0, 0, 0]
+                sign[j], sign[k] = sj, sk
+                lo, hi = list(sign), list(sign)
+                lo[along], hi[along] = -1, 1
+                out.append(("face", [corner(lo, j), corner(hi, j), corner(hi, k), corner(lo, k)], c))
+    for sx in (-1, 1):  # الأركان
+        for sy in (-1, 1):
+            for sz in (-1, 1):
+                out.append(("face", [corner((sx, sy, sz), i) for i in range(3)], c))
+    return out
 
 
-def cyl(x, y, z, r, h, color, top=None, n=18):
+def cyl(x, y, z, r, h, color, top=None, n=40):
     """أسطوانة أو مخروط ناقص (top = نصف قطر القمة)."""
     c = COLORS[color]
     top = r if top is None else top
@@ -77,7 +107,7 @@ def cyl(x, y, z, r, h, color, top=None, n=18):
     lo = [(x + r * math.cos(t), y - h / 2, z + r * math.sin(t)) for t in a]
     hi = [(x + top * math.cos(t), y + h / 2, z + top * math.sin(t)) for t in a]
     out = [("face", [lo[i], hi[i], hi[(i + 1) % n], lo[(i + 1) % n]], c) for i in range(n)]
-    return out + [("face", hi[::-1], c), ("face", lo, c)]
+    return out + [("face", hi[::-1], c), ("face", lo, c)]  # غطاءا الأسطوانة
 
 
 def ball(x, y, z, r, color):
@@ -261,25 +291,37 @@ EFFECTS = {"flow", "arrow", "label", "wave", "ring", "rainbow", "cross"}
 # ---------------------------------------------------------------
 class Camera:
     def __init__(self, t, p):
-        self.yaw = 0.32 * math.sin(t * 1.3)
-        self.pitch = 0.24
+        self.yaw = 0.34 * math.sin(t * 1.1) + 0.06 * math.sin(t * 2.7)
+        self.pitch = 0.24 + 0.05 * math.sin(t * 0.9)
         self.zoom = 1.12 - 0.12 * ease(p * 7) + 0.07 * p
 
-    def __call__(self, pt):
+    def rotate(self, pt):
         x, y, z = pt
         x, z = x * math.cos(self.yaw) + z * math.sin(self.yaw), -x * math.sin(self.yaw) + z * math.cos(self.yaw)
         y, z = y * math.cos(self.pitch) - z * math.sin(self.pitch), y * math.sin(self.pitch) + z * math.cos(self.pitch)
+        return x, y, z
+
+    def __call__(self, pt):
+        x, y, z = self.rotate(pt)
         k = 1800 / (1800 - z) * self.zoom
         return (W / 2 + x * k, H / 2 - y * k), z, k
 
 
-def _place(prims, o, t, p):
+def _back(v):
+    v = max(0.0, min(1.0, v))
+    return 1 + 2.7 * (v - 1) ** 3 + 1.7 * (v - 1) ** 2
+
+
+def _place(prims, o, t, p, order=0):
     s = o.get("s", 1.0)
+    enter = _back(p * 6 - order * 0.22)  # يقفز المجسم إلى مكانه ثم يستقر
     x, y, z = o.get("at", (0, 0, 0))
     if "to" in o:
         u = ease(p * o.get("speed", 1.4))
         x, y = x + (o["to"][0] - x) * u, y + (o["to"][1] - y) * u
     y += o.get("bob", 0) * math.sin(t * 6)
+    y += 7 * math.sin(t * 2.4) + (1 - enter) * 90  # طفو خفيف للمشهد كله
+    s *= (0.6 + 0.4 * enter) * (1 + 0.012 * math.sin(t * 3.1))
     x += o.get("shake", 0) * math.sin(t * 38)
     if "grow" in o:
         s *= o["grow"][0] + (o["grow"][1] - o["grow"][0]) * ease(p * 1.5)
@@ -304,7 +346,39 @@ def _scaled(pts):
     return [(x * S, y * S) for x, y in pts]
 
 
-def _draw_solids(d, cam, prims):
+LIGHT = (-0.45, 0.65, 0.61)
+HALF = (-0.25, 0.36, 0.90)  # منتصف الزاوية بين الضوء والكاميرا (للمعان)
+
+
+@lru_cache(maxsize=64)
+def _sphere(color):
+    """كرة بإضاءة ناعمة ولمعة، تُرسم مرة واحدة لكل لون."""
+    n = 200
+    img = Image.new("RGBA", (n, n))
+    px = img.load()
+    for j in range(n):
+        y = 1 - 2 * (j + 0.5) / n
+        for i in range(n):
+            x = 2 * (i + 0.5) / n - 1
+            rr = x * x + y * y
+            if rr > 1:
+                continue
+            z = math.sqrt(1 - rr)
+            diffuse = max(0.0, x * LIGHT[0] + y * LIGHT[1] + z * LIGHT[2])
+            spec = max(0.0, x * HALF[0] + y * HALF[1] + z * HALF[2]) ** 30
+            bounce = 0.16 * max(0.0, -y) * (1 - z)  # ضوء مرتد من الأرض
+            base = shade(color, 0.50 + 0.66 * diffuse + bounce)
+            px[i, j] = (*(int(v + (255 - v) * spec * 0.75) for v in base), 255)
+    return img
+
+
+@lru_cache(maxsize=512)
+def _sphere_sized(color, size):
+    return _sphere(color).resize((size, size), Image.LANCZOS)
+
+
+def _draw_solids(img, cam, prims):
+    d = ImageDraw.Draw(img)
     ordered = []
     for kind, data, color in prims:
         if kind == "ball":
@@ -312,22 +386,44 @@ def _draw_solids(d, cam, prims):
             ordered.append((z + data[1] * 0.5, kind, xy, data[1] * k, color))
         else:
             seen = [cam(q) for q in data]
-            a, b, c = data[0], data[1], data[2]
+            a, b, c = (cam.rotate(q) for q in data[:3])
             u, v = [b[i] - a[i] for i in range(3)], [c[i] - a[i] for i in range(3)]
             n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
             size = math.sqrt(sum(i * i for i in n)) or 1
-            light = abs(n[0] * -0.35 + n[1] * 0.75 + n[2] * 0.56) / size
-            ordered.append((sum(q[1] for q in seen) / len(seen), kind, [q[0] for q in seen], None,
-                            shade(color, 0.66 + 0.45 * light)))
+            n = [i / size * (-1 if n[2] < 0 else 1) for i in n]  # نحو الكاميرا
+            diffuse = max(0.0, sum(i * j for i, j in zip(n, LIGHT)))
+            spec = max(0.0, sum(i * j for i, j in zip(n, HALF))) ** 24
+            # تدرّج رأسي خفيف حتى لا تبدو الأسطح المستوية مصمتة
+            height = sum(q[1] for q in data) / len(data)
+            tone = shade(color, 0.66 + 0.48 * diffuse + max(-0.07, min(0.07, height / 2600)))
+            tone = tuple(int(i + (255 - i) * spec * 0.40) for i in tone)
+            ordered.append((sum(q[1] for q in seen) / len(seen), kind, [q[0] for q in seen], None, tone))
     for _, kind, xy, r, color in sorted(ordered, key=lambda i: i[0]):
         if kind == "face":
-            d.polygon(_scaled(xy), fill=color, outline=shade(color, 0.86))
+            d.polygon(_scaled(xy), fill=color, outline=color)
             continue
-        for i in range(6):
-            u = i / 5
-            rr = r * (1 - 0.8 * u)
-            cx, cy = xy[0] - r * 0.34 * u, xy[1] - r * 0.34 * u
-            d.ellipse([(cx - rr) * S, (cy - rr) * S, (cx + rr) * S, (cy + rr) * S], fill=shade(color, 0.72 + 0.66 * u))
+        size = max(2, int(2 * r * S))
+        sprite = _sphere_sized(color, size)
+        img.paste(sprite, (int(xy[0] * S - size / 2), int(xy[1] * S - size / 2)), sprite)
+
+
+def _shadows(img, cam, groups):
+    """ظل ناعم تحت كل مجسم، يصغر ويخف كلما ارتفع عن الأرض."""
+    small = (img.width // 8, img.height // 8)
+    mask = Image.new("L", small, 0)
+    d = ImageDraw.Draw(mask)
+    for prims in groups:
+        points = [q for kind, data, _ in prims for q in ([data[0]] if kind == "ball" else data)]
+        xs, ys, zs = ([q[i] for q in points] for i in range(3))
+        lift = max(0.0, min(ys) + 330)
+        wide = (max(xs) - min(xs)) / 2 * 1.08 + 20
+        deep = max((max(zs) - min(zs)) / 2, 60)
+        cx, cz = (max(xs) + min(xs)) / 2, (max(zs) + min(zs)) / 2
+        ring = [cam((cx + wide * math.cos(a), -328, cz + deep * math.sin(a)))[0]
+                for a in (i * math.pi / 12 for i in range(24))]
+        d.polygon([(x * S / 8, y * S / 8) for x, y in ring], fill=int(max(35, 120 - lift * 0.22)))
+    mask = mask.filter(ImageFilter.GaussianBlur(4)).resize(img.size, Image.BILINEAR)
+    img.paste((70, 105, 150), (0, 0), mask)
 
 
 def _arrow(d, a, b, color, width):
@@ -353,21 +449,27 @@ def render_scene(beat, t, p, local=None):
         y = (i * 171 + 30 * math.sin(t * 2 + i)) % H
         r = 6 + i % 4 * 4
         d.ellipse([(x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S], fill=(255, 255, 255))
-    floor = [cam((x, -330, z))[0] for x, z in ((-430, -260), (430, -260), (430, 260), (-430, 260))]
-    d.polygon(_scaled(floor), fill=(190, 222, 245))
-    solids, flat = [], []
+    for radius, y, tone in ((455, -350, (150, 188, 222)), (455, -332, (196, 226, 247)), (370, -330, (208, 234, 250))):
+        disc = [cam((radius * math.cos(a), y, radius * 0.62 * math.sin(a)))[0]
+                for a in (i * math.pi / 36 for i in range(72))]
+        d.polygon(_scaled(disc), fill=tone)  # منصة دائرية بسماكة
+    solids, flat, groups = [], [], []
     for name, o in beat["view"]:
         if name in EFFECTS:
             flat.append((name, o))
         else:
-            solids.extend(_place(MODELS[name](o.get("c")), o, t, p))
+            placed = list(_place(MODELS[name](o.get("c")), o, t, p, len(groups)))
+            groups.append(placed)
+            solids.extend(placed)
+    if groups:
+        _shadows(img, cam, groups)
     for name, o in flat:  # قوس المطر خلف المجسمات
         if name == "rainbow":
             for i, col in enumerate((RED, ORANGE, YELLOW, GREEN, BLUE, (110, 90, 220))):
                 r = 430 - i * 30
                 d.arc([(cx - r) * S, (cy + 120 - r) * S, (cx + r) * S, (cy + 120 + r) * S], 180,
                       180 + 180 * ease(p * 1.6), fill=col, width=30 * S)
-    _draw_solids(d, cam, solids)
+    _draw_solids(img, cam, solids)
     for name, o in flat:
         color = COLORS[o.get("c", "navy")]
         if name == "flow":
@@ -378,7 +480,7 @@ def render_scene(beat, t, p, local=None):
                 jitter = 22 * math.sin(i * 2.4 + t * 5)
                 q = (a[0] + (b[0] - a[0]) * u + jitter, a[1] + (b[1] - a[1]) * u, 110)
                 balls += ball(*q, o.get("r", 16), color)
-            _draw_solids(d, cam, balls)
+            _draw_solids(img, cam, balls)
         elif name == "arrow":
             a, b = cam((*o["a"], 130))[0], cam((*o["b"], 130))[0]
             u = ease(p * 2.5)
